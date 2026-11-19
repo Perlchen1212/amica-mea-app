@@ -28,6 +28,8 @@ body { margin: 0; background: #e8e2db; }
 <div id="root"></div>
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback } = React;
+// ─── APP-VERSION: bei jeder neuen Datei hochzählen (Format JJJJ-MM-TT-N) ───
+const APP_VERSION = "2026-11-17-1";
 // ─── SUPABASE CLIENT ───
 const SUPABASE_URL = "https://qrrutfwllzaitjeqmlrh.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFycnV0ZndsbHphaXRqZXFtbHJoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIyMzk3ODAsImV4cCI6MjA4NzgxNTc4MH0.P-_yHhOic5jzhKWPXDA0xMG3TqcFErA0l0FSPOP3bp0";
@@ -1423,6 +1425,9 @@ function App() {
   const [mode, setMode] = useState("app");
   const [user, setUser] = useState(() => { try { const s = localStorage.getItem("amicamea_user"); return s ? JSON.parse(s) : null; } catch(e) { return null; } });
   const [allMembers, setAllMembers] = useState([]);
+  const allMembersRef = React.useRef([]);
+  useEffect(() => { allMembersRef.current = allMembers; }, [allMembers]);
+  const [meineOffenen, setMeineOffenen] = useState([]);
   const [bookings, setBookings] = useState({});
   const [waitlist, setWaitlist] = useState({}); // booking_key -> [member_id] in Reihenfolge der Eintragung
   const [massageTypes, setMassageTypes] = useState({});
@@ -1487,6 +1492,7 @@ function App() {
   // ─── DATEN AUS SUPABASE LADEN ───
   const loadData = useCallback(async () => {
     try {
+      await freigebenAbgelaufen();
       let [membersData, bookingsData, cancelledData, subsData, notesData, waitData] = await Promise.all([
         dbGet("members"), dbGet("bookings", "&booking_key=gte." + dateKey(new Date(Date.now() - 14 * 86400000))), dbGet("cancelled_courses"), dbGet("substitutes"), dbGet("admin_notes"),
         dbGet("waitlist", "&booking_key=gte." + dateKey(new Date(Date.now() - 60 * 86400000)) + "&order=created_at.asc"),
@@ -1502,7 +1508,7 @@ function App() {
             localStorage.setItem("am_nachgerueckt_seen", rows[rows.length - 1].created_at);
             const nach = rows.filter(x => x.action === "nachgerueckt").map(x => x.details.replace(/ nachgerückt$/, ""));
             const abs = rows.filter(x => x.action === "warteliste_absage").map(x => x.details.replace(/ abgesagt$/, ""));
-            const txt = [nach.length ? "Du bist nachgerückt: " + nach.join(", ") : "", abs.length ? "Abgesagt, Warteliste aufgelöst: " + abs.join(", ") : ""].filter(Boolean).join(" · ");
+            const txt = [nach.length ? "Du bist nachgerückt: " + nach.join(", ") + ". Bitte bestätige deinen Platz." : "", abs.length ? "Abgesagt, Warteliste aufgelöst: " + abs.join(", ") : ""].filter(Boolean).join(" · ");
             setPopup({ text: txt, type: nach.length ? "booked" : "cancel" });
           } }
         } catch(e) {}
@@ -1528,7 +1534,14 @@ function App() {
       if (bookingsData) {
         const bMap = {};
         const noteMap = {};
-        bookingsData.forEach((b) => { if (!bMap[b.booking_key]) bMap[b.booking_key] = []; bMap[b.booking_key].push(b.member_id); if (b.note) noteMap[b.booking_key] = b.note; });
+        const jetzt = new Date().toISOString();
+        const offen = [];
+        bookingsData.forEach((b) => {
+          if (b.pending_until && b.pending_until < jetzt) return;
+          if (!bMap[b.booking_key]) bMap[b.booking_key] = []; bMap[b.booking_key].push(b.member_id); if (b.note) noteMap[b.booking_key] = b.note;
+          if (b.pending_until && user && b.member_id === user.id) offen.push({ bk: b.booking_key, token: b.confirm_token, label: b.pending_label || b.booking_key, bis: b.pending_until });
+        });
+        setMeineOffenen(offen);
         setBookings(bMap);
         setBookingNotes(noteMap);
       }
@@ -1710,9 +1723,43 @@ function App() {
     const day = ["So","Mo","Di","Mi","Do","Fr","Sa"][d.getDay()];
     return ` (${day}, ${d.getDate()}.${d.getMonth()+1}.)`;
   };
-  // Warteliste: Nachrücken, wenn ein Platz frei wird
+  // Warteliste: Kursbeginn und Frist (3 Stunden vorher) fuer einen Buchungsschluessel
+  const kursInfo = (bk) => {
+    const kd = new Date(bk.slice(0, 10) + "T12:00:00");
+    const kc = (getScheduleForDate(kd)[DAYS_IDX[kd.getDay()]] || []).find(x => String(x.id) === bk.split("-")[3]);
+    if (!kc) return null;
+    const start = new Date(bk.slice(0, 10) + "T" + kc.time + ":00");
+    const tag = ["So","Mo","Di","Mi","Do","Fr","Sa"][kd.getDay()];
+    return { kurs: kc, start, frist: new Date(start.getTime() - 3 * 3600 * 1000), label: `${kc.name} am ${tag}, ${kd.getDate()}.${kd.getMonth() + 1}., um ${kc.time}` };
+  };
+  // Nicht bestaetigte Nachrueck-Plaetze nach Ablauf der Frist freigeben
+  const freigebenAbgelaufen = async () => {
+    try {
+      const r = await fetch(sb("bookings") + `?pending_until=lt.${encodeURIComponent(new Date().toISOString())}`, { method: "DELETE", headers: H });
+      if (!r.ok) return;
+      const weg = await r.json();
+      for (const b of weg) {
+        const m = allMembersRef.current.find(x => x.id === b.member_id);
+        logActivity("platz_verfallen", `${b.pending_label || b.booking_key}: nicht bestätigt, Platz freigegeben`, m?.name || "", b.member_id);
+      }
+    } catch(e) {}
+  };
+  const platzBestaetigen = async (token) => {
+    try {
+      const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/platz_bestaetigen`, { method: "POST", headers: H, body: JSON.stringify({ t: token }) });
+      const res = r.ok ? await r.json() : "";
+      if (res === "ok" || res === "schon_bestaetigt") setPopup({ text: "Danke, dein Platz ist bestätigt!", type: "booked" });
+      else if (res === "abgelaufen") setPopup({ text: "Die Frist ist leider abgelaufen, der Platz wurde freigegeben.", type: "cancel" });
+      else setPopup({ text: "Das hat nicht geklappt. Bitte nochmal versuchen.", type: "cancel" });
+      loadData();
+    } catch(e) {}
+  };
+  // Warteliste: Nachrücken, wenn ein Platz frei wird (nur bis 3 Stunden vor Kursbeginn)
   const promoteFromWaitlist = async (bk, max, label) => {
     try {
+      const info = kursInfo(bk);
+      if (!info || Date.now() >= info.frist.getTime()) return;
+      await freigebenAbgelaufen();
       const [wr, br] = await Promise.all([
         fetch(sb("waitlist") + `?booking_key=eq.${encodeURIComponent(bk)}&select=member_id,created_at&order=created_at.asc`, { headers: H }),
         fetch(sb("bookings") + `?booking_key=eq.${encodeURIComponent(bk)}&select=member_id`, { headers: H }),
@@ -1726,7 +1773,7 @@ function App() {
       for (const w of waiting) {
         if (booked.length >= max) break;
         if (booked.includes(w.member_id)) { await dbDelete("waitlist", `booking_key=eq.${encodeURIComponent(bk)}&member_id=eq.${encodeURIComponent(w.member_id)}`); continue; }
-        const ins = await dbInsert("bookings", { booking_key: bk, member_id: w.member_id });
+        const ins = await dbInsert("bookings", { booking_key: bk, member_id: w.member_id, pending_until: info.frist.toISOString(), pending_label: info.label });
         if (ins === null) break;
         await dbDelete("waitlist", `booking_key=eq.${encodeURIComponent(bk)}&member_id=eq.${encodeURIComponent(w.member_id)}`);
         booked.push(w.member_id);
@@ -1791,6 +1838,7 @@ function App() {
       if (cur.length >= max) { if (max > 1) toggleWaitlist(bk, label); return; }
       // Kurse: vor dem Buchen in der Datenbank nachzählen (zwei Frauen, ein letzter Platz)
       if (max > 1) {
+        await freigebenAbgelaufen();
         try {
           const check = await fetch(sb("bookings") + `?booking_key=eq.${encodeURIComponent(bk)}&select=member_id`, { headers: H });
           if (check.ok) {
@@ -1819,6 +1867,10 @@ function App() {
       }
       await dbInsert("bookings", { booking_key: bk, member_id: user.id });
       setBookings((p) => ({ ...p, [bk]: [...cur, user.id] }));
+      if ((waitlist[bk] || []).includes(user.id)) {
+        dbDelete("waitlist", `booking_key=eq.${encodeURIComponent(bk)}&member_id=eq.${encodeURIComponent(user.id)}`);
+        setWaitlist(p => ({ ...p, [bk]: (p[bk] || []).filter(x => x !== user.id) }));
+      }
       setPopup({ text: `${label} gebucht!`, type: "booked" });
       logActivity("buchung", `${label} gebucht${dl}`, user.name, user.id);
     }
@@ -1855,6 +1907,11 @@ function App() {
     // Kursteilnehmerin austragen bedeutet immer: war nicht da.
     // Der Eintrag loest per Trigger die Erinnerungsmail aus.
     logActivity("nicht_da", `${m?.name || mid} war nicht da${bkDateLabel(cid)}`, m?.name || "", mid);
+    // Hinweis-Mail ans Mitglied: nur Mitglieder (keine Probewoche), nur volle Kurse (keine Minikurse), hoechstens eine pro Tag
+    const ki = kursInfo(cid);
+    if (ki && ki.kurs.type !== "express" && m && !m.isAdmin && m.accountType !== "trial") {
+      dbInsert("nichtda_mail", { member_id: mid, datum: cid.slice(0, 10), kurs: ki.kurs.name, uhrzeit: ki.kurs.time });
+    }
   };
   const cancelCourse = async (id) => {
     const result = await dbInsert("cancelled_courses", { course_key: id });
@@ -1955,6 +2012,19 @@ function App() {
           <button onClick={() => { try { localStorage.removeItem("amicamea_user"); } catch(e) {} setUser(null); setView("kurse"); setDbReady(false); }} style={{ background: "none", border: "none", cursor: "pointer", padding: "4px", fontSize: "12px", color: C.textLight }}>↪</button>
         </div>
       </div>
+      {/* Warteliste: nachgerückt, bitte bestätigen */}
+      {!isAdmin && meineOffenen.map(o => {
+        const bis = new Date(o.bis);
+        const tag = ["So","Mo","Di","Mi","Do","Fr","Sa"][bis.getDay()];
+        const bisTxt = `${tag}, ${bis.getDate()}.${bis.getMonth() + 1}., ${String(bis.getHours()).padStart(2, "0")}:${String(bis.getMinutes()).padStart(2, "0")} Uhr`;
+        return (
+          <div key={o.bk} style={{ margin: "10px 12px 0", background: C.warmBrown, color: "#fff", borderRadius: "12px", padding: "14px 14px 12px", animation: "fadeIn 0.3s ease" }}>
+            <div style={{ fontSize: "16px", fontFamily: FONT_SPEAK, marginBottom: "4px" }}>Du bist nachgerückt!</div>
+            <div style={{ fontSize: "13px", lineHeight: 1.4, marginBottom: "10px" }}>{o.label}. Bitte bestätige deinen Platz bis {bisTxt}, sonst geben wir ihn frei.</div>
+            <button onClick={() => platzBestaetigen(o.token)} style={{ width: "100%", background: "#fff", color: C.warmBrown, border: "none", borderRadius: "10px", padding: "12px", fontSize: "16px", fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>Ja, ich komme</button>
+          </div>
+        );
+      })}
       {/* Notification banner */}
       {/* Gast-Banner */}
       {isTrial && !isTrialExpired && view === "kurse" && (() => {
@@ -2763,7 +2833,7 @@ function App() {
           </div>
           {/* Stats */}
           {(() => {
-            const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - logDays); cutoff.setHours(0,0,0,0);
+            const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - (logDays - 1)); cutoff.setHours(0,0,0,0);
             const filtered = activityLog.filter(l => {
               const d = new Date(l.created_at);
               if (d < cutoff) return false;
@@ -2824,12 +2894,18 @@ function App() {
                   const cid = bk.split("-")[3]; const d = new Date(bk.slice(0, 10) + "T12:00:00");
                   const c = (getScheduleForDate(d)[DAYS_IDX[d.getDay()]] || []).find(x => String(x.id) === cid);
                   const key = c ? `${FULL_DAYS_IDX[d.getDay()]} ${c.time} ${c.name}` : bk;
-                  if (!perKurs[key]) perKurs[key] = { offen: 0, leer: 0, nach: 0 };
+                  if (!perKurs[key]) perKurs[key] = { offen: 0, leer: 0, nach: 0, verf: 0 };
                   perKurs[key][field]++;
                 };
                 Object.entries(waitlist).forEach(([bk, ids]) => ids.forEach(() => add(bk, bk.slice(0, 10) >= heute ? "offen" : "leer")));
                 activityLog.filter(l => l.action === "nachgerueckt" && new Date(l.created_at) >= cutoff).forEach(l => {
-                  const key = l.details.split(" (")[0]; if (!perKurs[key]) perKurs[key] = { offen: 0, leer: 0, nach: 0 }; perKurs[key].nach++;
+                  const key = l.details.split(" (")[0]; if (!perKurs[key]) perKurs[key] = { offen: 0, leer: 0, nach: 0, verf: 0 }; perKurs[key].nach++;
+                });
+                activityLog.filter(l => l.action === "platz_verfallen" && new Date(l.created_at) >= cutoff).forEach(l => {
+                  const m = l.details.match(/^(.+) am (\w+), [\d.]+, um (\d\d:\d\d)/);
+                  const tagVoll = { Mo: "Montag", Di: "Dienstag", Mi: "Mittwoch", Do: "Donnerstag", Fr: "Freitag", Sa: "Samstag", So: "Sonntag" };
+                  const key = m ? `${tagVoll[m[2]] || m[2]} ${m[3]} ${m[1]}` : l.details.split(":")[0];
+                  if (!perKurs[key]) perKurs[key] = { offen: 0, leer: 0, nach: 0, verf: 0 }; perKurs[key].verf++;
                 });
                 const rows = Object.entries(perKurs);
                 if (!rows.length) return null;
@@ -2839,10 +2915,10 @@ function App() {
                     {rows.map(([k, v]) => (
                       <div key={k} style={{ display: "flex", justifyContent: "space-between", fontSize: "11px", color: C.text, padding: "2px 0" }}>
                         <span>{k}</span>
-                        <span style={{ color: C.textMid, whiteSpace: "nowrap" }}>{v.offen} wartend · {v.nach} nachgerückt · {v.leer} leer ausgegangen</span>
+                        <span style={{ color: C.textMid, whiteSpace: "nowrap" }}>{v.offen} wartend · {v.nach} nachgerückt{v.verf ? ` · ${v.verf} nicht bestätigt` : ""} · {v.leer} leer ausgegangen</span>
                       </div>
                     ))}
-                    <div style={{ fontSize: "9px", color: C.textLight, marginTop: "4px" }}>Wartend: kommende Termine. Leer ausgegangen: Termin vorbei, kein Platz frei geworden. Nachgerückt: im gewählten Zeitraum.</div>
+                    <div style={{ fontSize: "9px", color: C.textLight, marginTop: "4px" }}>Wartend: kommende Termine. Leer ausgegangen: Termin vorbei, kein Platz frei geworden. Nachgerückt: im gewählten Zeitraum. Nicht bestätigt: Platz 3 Stunden vor Beginn freigegeben.</div>
                   </div>
                 );
               })()}
@@ -3302,8 +3378,39 @@ function App() {
 }
 
 
+// ─── UPDATE-HINWEIS: prüft beim Zurückkehren in die App und alle 10 Minuten, ob es eine neue Version gibt ───
+const UpdateBanner = () => {
+  const [neu, setNeu] = useState(false);
+  useEffect(() => {
+    const muster = new RegExp("APP_" + "VERSION = \"([0-9-]+)\"");
+    const pruefen = async () => {
+      if (document.visibilityState === "hidden") return;
+      try {
+        const url = window.location.href.split("#")[0].split("?")[0] + "?v=" + Date.now();
+        const r = await fetch(url, { cache: "no-store" });
+        if (!r.ok) return;
+        const m = (await r.text()).match(muster);
+        if (m && m[1] !== APP_VERSION) setNeu(true);
+      } catch(e) { /* offline: einfach später nochmal */ }
+    };
+    pruefen();
+    const t = setInterval(pruefen, 10 * 60 * 1000);
+    const onVis = () => { if (document.visibilityState === "visible") pruefen(); };
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", pruefen);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", pruefen); };
+  }, []);
+  if (!neu) return null;
+  return (
+    <div style={{ position: "fixed", top: 0, left: 0, right: 0, zIndex: 99999, background: "#DF6F05", color: "#fff", padding: "max(16px, env(safe-area-inset-top)) 16px 16px", boxShadow: "0 4px 18px rgba(0,0,0,0.25)", fontFamily: FONT_SPEAK, textAlign: "center" }}>
+      <div style={{ fontSize: "18px", fontWeight: 400, marginBottom: "12px", lineHeight: 1.3, fontFamily: FONT_SPEAK }}>Es gibt eine neue Version der App! Bitte aktualisiere sie, damit du die Änderungen im Kursplan sehen kannst.</div>
+      <button onClick={() => window.location.reload()} style={{ width: "100%", maxWidth: "420px", background: "#fff", color: "#DF6F05", border: "none", borderRadius: "12px", padding: "16px 20px", fontSize: "21px", fontWeight: 400, cursor: "pointer", fontFamily: FONT_SPEAK, boxShadow: "0 2px 8px rgba(0,0,0,0.15)" }}>Jetzt aktualisieren</button>
+    </div>
+  );
+};
+
 const root = ReactDOM.createRoot(document.getElementById('root'));
-root.render(React.createElement(App));
+root.render(<><UpdateBanner /><App /></>);
 
 </script>
 </body>

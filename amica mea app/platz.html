@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>amica mea</title>
+<style>
+  body { margin: 0; background: #FBF5EF; font-family: Inter, Helvetica, Arial, sans-serif; color: #4e2c23; }
+  .karte { max-width: 440px; margin: 32px 16px; padding: 32px 24px; background: #fff; border-radius: 12px; text-align: center; }
+  @media (min-width: 480px) { .karte { margin: 48px auto; } }
+  img { display: block; margin: 0 auto 24px; width: 180px; height: auto; }
+  h1 { font-size: 22px; font-weight: 600; color: #f27900; margin: 0 0 12px; }
+  p { font-size: 16px; line-height: 1.6; margin: 0 0 28px; }
+  a.knopf { display: inline-block; background: #f27900; color: #fff; text-decoration: none; padding: 14px 32px; border-radius: 2rem; font-size: 14px; font-weight: 600; text-transform: uppercase; letter-spacing: .1em; }
+</style>
+</head>
+<body>
+<div class="karte">
+  <img src="https://amicamea.de/logo-mail.png" alt="amica mea">
+  <h1 id="titel">Danke, dein Platz ist bestätigt!</h1>
+  <p id="text">Wir freuen uns auf dich.</p>
+  <a class="knopf" href="https://amica-mea.netlify.app">Zur App</a>
+</div>
+<script>
+  var texte = {
+    ok: ["Danke, dein Platz ist bestätigt!", "Wir freuen uns auf dich."],
+    schon: ["Alles klar!", "Dein Platz war schon bestätigt. Wir freuen uns auf dich."],
+    abgelaufen: ["Leider zu spät", "Die Frist zum Bestätigen ist abgelaufen und der Platz wurde freigegeben. Schau gern in der App, ob noch etwas frei ist."],
+    weg: ["Platz nicht gefunden", "Diese Buchung gibt es nicht mehr. Vielleicht wurde sie storniert. Schau bitte in der App nach."],
+    ungueltig: ["Link ungültig", "Dieser Link funktioniert leider nicht. Schau bitte in der App nach deiner Buchung."]
+  };
+  var s = new URLSearchParams(location.search).get("s") || "ok";
+  var t = texte[s] || texte.weg;
+  document.getElementById("titel").textContent = t[0];
+  document.getElementById("text").textContent = t[1];
+</script>
+</body>
+</html>
