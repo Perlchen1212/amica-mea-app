@@ -29,7 +29,7 @@ body { margin: 0; background: #e8e2db; }
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback } = React;
 // ─── APP-VERSION: bei jeder neuen Datei hochzählen (Format JJJJ-MM-TT-N) ───
-const APP_VERSION = "2026-11-17-1";
+const APP_VERSION = "2026-11-30-4";
 // ─── SUPABASE CLIENT ───
 const SUPABASE_URL = "https://qrrutfwllzaitjeqmlrh.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFycnV0ZndsbHphaXRqZXFtbHJoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIyMzk3ODAsImV4cCI6MjA4NzgxNTc4MH0.P-_yHhOic5jzhKWPXDA0xMG3TqcFErA0l0FSPOP3bp0";
@@ -348,18 +348,28 @@ const SCHEDULE_NOV16 = { ...SCHEDULE_NOV10,
   Mo: [
     { id: 1101, time: "08:00", dur: 45, name: "Boost it!", trainer: "Lilly", spots: 18, type: "zirkel" },
     { id: 1102, time: "09:00", dur: 45, name: "Zeit für mich", trainer: "Lilly", spots: 18, type: "zirkel", mama: true },
-    { id: 1111, time: "09:45", dur: 10, name: "Stretching Express", trainer: "Lilly", spots: 18, type: "express" },
+    { id: 1111, time: "09:45", dur: 10, name: "Beckenboden Express", trainer: "Lilly", spots: 18, type: "express" },
     { id: 1105, time: "17:00", dur: 45, name: "Stärke Dich selbst!", trainer: "Eva", spots: 18, type: "zirkel" },
     { id: 1109, time: "18:00", dur: 30, name: "Langhanteltraining", trainer: "Eva", spots: 9, type: "frei" },
     { id: 1110, time: "18:30", dur: 30, name: "Langhanteltraining", trainer: "Eva", spots: 9, type: "frei" },
     { id: 1107, time: "19:00", dur: 45, name: "Boost it!", trainer: "Eva", spots: 18, type: "zirkel" },
   ],
 };
+// Ab 1. Januar 2027: Donnerstagvormittag macht Eva (Alina hört zum 31.12.2026 auf)
+const JAN27_START = new Date(2027, 0, 1); // 1. Januar 2027
+const SCHEDULE_JAN27 = { ...SCHEDULE_NOV16,
+  Do: SCHEDULE_NOV16.Do.map(c => [1401, 1402, 1403].includes(c.id) ? { ...c, trainer: "Eva" } : c),
+};
 // Datumsbasierte Umschaltung: Ab 1. Mai 2026 gilt der neue Plan, ab 10. August 2026 der August-Plan
 const MAI_START = new Date(2026, 4, 1); // 1. Mai 2026
 const AUG_START = new Date(2026, 7, 10); // 10. August 2026
-const getScheduleForDate = (d) => istFeiertag(d) ? LEERER_PLAN : sonderplanFuer(d) ? { [DAYS_IDX[d.getDay()]]: sonderplanFuer(d).kurse } : d >= NEUPLAN_MO_START ? SCHEDULE_NOV16 : d >= NEUPLAN_START ? SCHEDULE_NOV10 : d >= GIRLS_CLUB_START ? SCHEDULE_NOV : d >= LANGHANTEL_START ? SCHEDULE_OKT : d >= AUG_START ? SCHEDULE_AUG : d >= MAI_START ? SCHEDULE_NEW : SCHEDULE_OLD;
-const SCHEDULE = (() => { const now = new Date(); return now >= NEUPLAN_MO_START ? SCHEDULE_NOV16 : now >= NEUPLAN_START ? SCHEDULE_NOV10 : now >= GIRLS_CLUB_START ? SCHEDULE_NOV : now >= LANGHANTEL_START ? SCHEDULE_OKT : now >= AUG_START ? SCHEDULE_AUG : now >= MAI_START ? SCHEDULE_NEW : SCHEDULE_OLD; })();
+// Ab Januar 2027: Lilly vertritt Eva an jedem letzten Samstag im Monat (erstmals 30.01.2027)
+const LILLY_SA_START = new Date(2027, 0, 30);
+const istLetzterSamstag = (d) => { if (d.getDay() !== 6 || d < LILLY_SA_START) return false; const n = new Date(d); n.setDate(d.getDate() + 7); return n.getMonth() !== d.getMonth(); };
+const mitLillySamstag = (plan, d) => istLetzterSamstag(d) && plan && plan.Sa ? { ...plan, Sa: plan.Sa.map(c => c.trainer === "Eva" ? { ...c, trainer: "Lilly" } : c) } : plan;
+const getScheduleForDate = (d) => mitLillySamstag(getScheduleForDateBasis(d), d);
+const getScheduleForDateBasis = (d) => istFeiertag(d) ? LEERER_PLAN : sonderplanFuer(d) ? { [DAYS_IDX[d.getDay()]]: sonderplanFuer(d).kurse } : d >= JAN27_START ? SCHEDULE_JAN27 : d >= NEUPLAN_MO_START ? SCHEDULE_NOV16 : d >= NEUPLAN_START ? SCHEDULE_NOV10 : d >= GIRLS_CLUB_START ? SCHEDULE_NOV : d >= LANGHANTEL_START ? SCHEDULE_OKT : d >= AUG_START ? SCHEDULE_AUG : d >= MAI_START ? SCHEDULE_NEW : SCHEDULE_OLD;
+const SCHEDULE = (() => { const now = new Date(); return now >= JAN27_START ? SCHEDULE_JAN27 : now >= NEUPLAN_MO_START ? SCHEDULE_NOV16 : now >= NEUPLAN_START ? SCHEDULE_NOV10 : now >= GIRLS_CLUB_START ? SCHEDULE_NOV : now >= LANGHANTEL_START ? SCHEDULE_OKT : now >= AUG_START ? SCHEDULE_AUG : now >= MAI_START ? SCHEDULE_NEW : SCHEDULE_OLD; })();
 const MASSAGE_OLD = {
   Di: [{ id: 801, time: "16:30" }, { id: 802, time: "20:00" }, { id: 803, time: "20:30" }],
   Mi: [{ id: 804, time: "08:00" }, { id: 805, time: "10:30" }],
@@ -388,7 +398,8 @@ const MASSAGE_NOV = {
   Sa: [{ id: 810, time: "08:00" }, { id: 811, time: "08:30" }, { id: 812, time: "12:00" }, { id: 813, time: "12:30" }],
 };
 const MASSAGE = (() => { const now = new Date(); return now >= NEUPLAN_MO_START ? MASSAGE_NOV : now >= AUG_START ? MASSAGE_AUG : now >= MAI_START ? MASSAGE_NEW : MASSAGE_OLD; })();
-const getMassageForDate = (d) => istFeiertag(d) || istBehandlungspause(d) ? LEERER_PLAN : d >= NEUPLAN_MO_START ? MASSAGE_NOV : d >= AUG_START ? MASSAGE_AUG : d >= MAI_START ? MASSAGE_NEW : MASSAGE_OLD;
+// An Lillys Samstagen (letzter Samstag im Monat ab 30.01.2027) ist Eva nicht da: keine Behandlungen, keine SOS-Termine
+const getMassageForDate = (d) => istFeiertag(d) || istBehandlungspause(d) || istLetzterSamstag(d) ? LEERER_PLAN : d >= NEUPLAN_MO_START ? MASSAGE_NOV : d >= AUG_START ? MASSAGE_AUG : d >= MAI_START ? MASSAGE_NEW : MASSAGE_OLD;
 const MASSAGE_TYPES = ["Massage / Körperarbeit", "Personal Training", "Kinesiologisches Coaching", "Ernährungsberatung"];
 // SOS: Kursbasierte Zeiten ausschließen + freie Extraslots hinzufügen
 const SOS_EXCLUDE_OLD = {
@@ -430,7 +441,7 @@ const SOS_EXTRA_NOV16 = { ...SOS_EXTRA_NOV10, Mo: [] };
 const SOS_EXCLUDE = (() => { const now = new Date(); return now >= AUG_START ? SOS_EXCLUDE_AUG : now >= MAI_START ? SOS_EXCLUDE_NEW : SOS_EXCLUDE_OLD; })();
 const getSosExcludeForDate = (d) => d >= AUG_START ? SOS_EXCLUDE_AUG : d >= MAI_START ? SOS_EXCLUDE_NEW : SOS_EXCLUDE_OLD;
 const SOS_EXTRA = (() => { const now = new Date(); return now >= NEUPLAN_MO_START ? SOS_EXTRA_NOV16 : now >= NEUPLAN_START ? SOS_EXTRA_NOV10 : now >= AUG_START ? SOS_EXTRA_AUG : now >= MAI_START ? SOS_EXTRA_NEW : SOS_EXTRA_OLD; })();
-const getSosExtraForDate = (d) => istFeiertag(d) || istBehandlungspause(d) ? LEERER_PLAN : d >= NEUPLAN_MO_START ? SOS_EXTRA_NOV16 : d >= NEUPLAN_START ? SOS_EXTRA_NOV10 : d >= AUG_START ? SOS_EXTRA_AUG : d >= MAI_START ? SOS_EXTRA_NEW : SOS_EXTRA_OLD;
+const getSosExtraForDate = (d) => istFeiertag(d) || istBehandlungspause(d) || istLetzterSamstag(d) ? LEERER_PLAN : d >= NEUPLAN_MO_START ? SOS_EXTRA_NOV16 : d >= NEUPLAN_START ? SOS_EXTRA_NOV10 : d >= AUG_START ? SOS_EXTRA_AUG : d >= MAI_START ? SOS_EXTRA_NEW : SOS_EXTRA_OLD;
 // ─── OPEN GYM DYNAMISCH GENERIEREN ───
 const generateOpenGym = (schedule, massage) => {
   const result = {};
@@ -473,7 +484,9 @@ const OPEN_GYM_NOV10 = generateOpenGym(mitGirlsClub(SCHEDULE_NOV10), MASSAGE_AUG
 const OPEN_GYM_NOV16 = generateOpenGym(mitGirlsClub(SCHEDULE_NOV16), MASSAGE_NOV);
 // Feiertag: keine Kurse und Behandlungen, also alle Open-Gym-Stunden frei
 const OPEN_GYM_ALLE = generateOpenGym({}, {});
-const OPEN_GYM = (() => { const now = new Date(); return now >= NEUPLAN_MO_START ? OPEN_GYM_NOV16 : now >= NEUPLAN_START ? OPEN_GYM_NOV10 : now >= GIRLS_CLUB_START ? OPEN_GYM_NOV : now >= LANGHANTEL_START ? OPEN_GYM_OKT : now >= AUG_START ? OPEN_GYM_AUG : now >= MAI_START ? OPEN_GYM_NEW : OPEN_GYM_OLD; })();
+// Ab Januar 2027 gibt es keinen Girls Club mehr: Samstag 13 Uhr ist wieder Open Gym
+const OPEN_GYM_JAN27 = generateOpenGym(SCHEDULE_JAN27, MASSAGE_NOV);
+const OPEN_GYM = (() => { const now = new Date(); return now >= JAN27_START ? OPEN_GYM_JAN27 : now >= NEUPLAN_MO_START ? OPEN_GYM_NOV16 : now >= NEUPLAN_START ? OPEN_GYM_NOV10 : now >= GIRLS_CLUB_START ? OPEN_GYM_NOV : now >= LANGHANTEL_START ? OPEN_GYM_OKT : now >= AUG_START ? OPEN_GYM_AUG : now >= MAI_START ? OPEN_GYM_NEW : OPEN_GYM_OLD; })();
 const OPEN_GYM_SONDER_CACHE = {};
 const getOpenGymForDate = (d) => {
   if (istFeiertag(d)) return OPEN_GYM_ALLE;
@@ -483,13 +496,13 @@ const getOpenGymForDate = (d) => {
     if (!OPEN_GYM_SONDER_CACHE[dk]) {
       const tag = DAYS_IDX[d.getDay()];
       // Sondertag: Kurse des Sonderplans plus Girls-Club-Block (Samstag ab 14.11.) und die regulären Massagetermine des Tages
-      const kurse = tag === "Sa" && d >= GIRLS_CLUB_START ? [...sp.kurse, GIRLS_CLUB_BLOCK] : sp.kurse;
+      const kurse = tag === "Sa" && d >= GIRLS_CLUB_START && d < JAN27_START ? [...sp.kurse, GIRLS_CLUB_BLOCK] : sp.kurse;
       const massage = getMassageForDate(d)[tag] ? { [tag]: getMassageForDate(d)[tag] } : {};
       OPEN_GYM_SONDER_CACHE[dk] = generateOpenGym({ [tag]: kurse }, massage);
     }
     return OPEN_GYM_SONDER_CACHE[dk];
   }
-  return d >= NEUPLAN_MO_START ? OPEN_GYM_NOV16 : d >= NEUPLAN_START ? OPEN_GYM_NOV10 : d >= GIRLS_CLUB_START ? OPEN_GYM_NOV : d >= LANGHANTEL_START ? OPEN_GYM_OKT : d >= AUG_START ? OPEN_GYM_AUG : d >= MAI_START ? OPEN_GYM_NEW : OPEN_GYM_OLD;
+  return d >= JAN27_START ? OPEN_GYM_JAN27 : d >= NEUPLAN_MO_START ? OPEN_GYM_NOV16 : d >= NEUPLAN_START ? OPEN_GYM_NOV10 : d >= GIRLS_CLUB_START ? OPEN_GYM_NOV : d >= LANGHANTEL_START ? OPEN_GYM_OKT : d >= AUG_START ? OPEN_GYM_AUG : d >= MAI_START ? OPEN_GYM_NEW : OPEN_GYM_OLD;
 };
 // ─── LOGO (Echtes Amica Mea Logo) ───
 const AmicaLogo = ({ size = 64 }) => (
@@ -1384,6 +1397,8 @@ function LoginScreen({ onLogin }) {
   );
 }
 // ─── ICS KALENDER-EXPORT ───
+// Dauer fuer den Kalendereintrag: Kurse mit ihrer echten Dauer, Behandlung 30, SOS 10, sonst 45 Minuten
+const kalDauer = (it) => it.dur || (it.cancelLabel === "SOS Termin" ? 10 : it.cancelLabel === "Körperarbeit" ? 30 : 45);
 const addToGoogleCal = (date, time, label, durationMin = 45, setPopup) => {
   const [h, m] = time.split(":").map(Number);
   const start = new Date(date); start.setHours(h, m, 0, 0);
@@ -2604,7 +2619,7 @@ function App() {
                   const bk = dk + "-" + c.id;
                   const list = bookings[bk] || [];
                   if (list.includes(user?.id))
-                    items.push({ time: c.time, label: c.mama ? c.name + " 👶" : c.name, sub: cancelled.has(bk) ? "ABGESAGT" : (() => { const matteKurse = ["In Balance", "Pilates", "Mindful Yoga", "Vinyasa Yoga"]; if (c.type === "zirkel") return "Zirkeltraining mit " + c.trainer; if (c.type === "express") return c.dur + " Minuten mit " + c.trainer; if (matteKurse.includes(c.name)) return "Training auf der Matte mit " + c.trainer; return "Freies Training mit " + c.trainer; })(), color: cancelled.has(bk) ? C.red : C.orange, cx: cancelled.has(bk), bk, max: c.spots, cancelLabel: c.name });
+                    items.push({ time: c.time, label: c.mama ? c.name + " 👶" : c.name, sub: cancelled.has(bk) ? "ABGESAGT" : (() => { const matteKurse = ["In Balance", "Pilates", "Mindful Yoga", "Vinyasa Yoga"]; if (c.type === "zirkel") return "Zirkeltraining mit " + c.trainer; if (c.type === "express") return c.dur + " Minuten mit " + c.trainer; if (matteKurse.includes(c.name)) return "Training auf der Matte mit " + c.trainer; return "Freies Training mit " + c.trainer; })(), color: cancelled.has(bk) ? C.red : C.orange, cx: cancelled.has(bk), bk, max: c.spots, cancelLabel: c.name, dur: c.dur });
                 });
               }
               // Massage: Admin sieht alle gebuchten Termine mit Name + Telefon
@@ -2713,12 +2728,12 @@ function App() {
                     </div>
                     {!isAdmin && !it.cx && it.bk && (
                       <div style={{ display: "flex", gap: "3px", flexShrink: 0 }}>
-                        <button onClick={(e) => { e.stopPropagation(); addToGoogleCal(date, it.time, it.label, 45, setPopup); }} style={{
+                        <button onClick={(e) => { e.stopPropagation(); addToGoogleCal(date, it.time, it.label, kalDauer(it), setPopup); }} style={{
                           background: C.orangeLight, color: C.orange, border: "none", borderRadius: "5px",
                           padding: "3px 5px", fontSize: "8px", fontWeight: 700, cursor: "pointer", fontFamily: FONT,
                           lineHeight: 1.2, textAlign: "center",
                         }}>📅<br/>Google</button>
-                        <button onClick={(e) => { e.stopPropagation(); addToAppleCal(date, it.time, it.label, 45, setPopup); }} style={{
+                        <button onClick={(e) => { e.stopPropagation(); addToAppleCal(date, it.time, it.label, kalDauer(it), setPopup); }} style={{
                           background: C.pageBg, color: C.warmBrown, border: "none", borderRadius: "5px",
                           padding: "3px 5px", fontSize: "8px", fontWeight: 700, cursor: "pointer", fontFamily: FONT,
                           lineHeight: 1.2, textAlign: "center",
@@ -3322,6 +3337,7 @@ function App() {
                   </div>
                 </div>
               ))}
+              {new Date() < JAN27_START && (<>
               <div style={{ fontSize: "11px", fontWeight: 600, color: C.orange, textTransform: "uppercase", letterSpacing: "1.5px", marginTop: "16px", marginBottom: "8px" }}>Girls Club</div>
               <div style={{ display: "flex", gap: "10px", alignItems: "flex-start", padding: "8px 0" }}>
                 <span style={{ fontSize: "20px", minWidth: "28px", textAlign: "center" }}>✨</span>
@@ -3330,6 +3346,7 @@ function App() {
                   <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.4, marginTop: "1px" }}>Nur für Mädchen von 11 bis 15. Ein ausgewogenes Krafttraining an hydraulischen Geräten, kombiniert mit Pilates und Akrobatik. Das schult Aufrichtung, Körpergefühl und Koordination, ähnlich wie Turnen oder Ballett. Altersgerecht angeleitet von Lilly. Samstags um 13 Uhr, 60 Minuten, auch in der Ferienzeit. Anmeldung direkt bei Eva, nicht über die App.</div>
                 </div>
               </div>
+              </>)}
               <div style={{ fontSize: "11px", fontWeight: 600, color: C.orange, textTransform: "uppercase", letterSpacing: "1.5px", marginTop: "16px", marginBottom: "8px" }}>Amica Mea Online</div>
               <div style={{ display: "flex", gap: "10px", alignItems: "flex-start", padding: "8px 0" }}>
                 <span style={{ fontSize: "20px", minWidth: "28px", textAlign: "center" }}>🎬</span>
