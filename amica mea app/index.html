@@ -29,7 +29,7 @@ body { margin: 0; background: #e8e2db; }
 <script type="text/babel" data-presets="react">
 const { useState, useEffect, useCallback } = React;
 // ─── APP-VERSION: bei jeder neuen Datei hochzählen (Format JJJJ-MM-TT-N) ───
-const APP_VERSION = "2026-12-21-8";
+const APP_VERSION = "2026-12-26-6";
 // ─── SUPABASE CLIENT ───
 const SUPABASE_URL = "https://qrrutfwllzaitjeqmlrh.supabase.co";
 const SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFycnV0ZndsbHphaXRqZXFtbHJoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIyMzk3ODAsImV4cCI6MjA4NzgxNTc4MH0.P-_yHhOic5jzhKWPXDA0xMG3TqcFErA0l0FSPOP3bp0";
@@ -623,7 +623,7 @@ const OnlineUpsell = () => (
       <div style={{ fontSize: "11px", color: C.textMid, marginTop: "4px" }}>Zugang zu allen Videos & Inhalten</div>
     </div>
     <div style={{ background: C.white, borderRadius: "10px", padding: "14px", maxWidth: "280px", margin: "0 auto 20px", border: `1px solid ${C.border}`, textAlign: "left" }}>
-      {["Wöchentlich neue Workout-Videos", "Ernährungs-Tipps & Rezepte", "Sortiert nach Thema: Rücken, Core, Beine & mehr", "Jederzeit abrufbar – trainiere wann du willst"].map((t, i) => (
+      {["Wöchentlich neue Workout-Videos", "Ernährungs-Tipps & Rezepte", "Sortiert nach Thema: Rücken, Core, Beine & mehr", "Jederzeit abrufbar – trainiere wann Du willst"].map((t, i) => (
         <div key={i} style={{ display: "flex", gap: "8px", padding: "4px 0", fontSize: "11px", color: C.text, alignItems: "flex-start" }}>
           <span style={{ color: C.orange, fontWeight: 700, fontSize: "13px", lineHeight: 1 }}>✓</span>
           <span>{t}</span>
@@ -632,7 +632,7 @@ const OnlineUpsell = () => (
     </div>
     <div style={{ background: C.orangeLight, borderRadius: "10px", padding: "14px 18px", maxWidth: "280px", margin: "0 auto" }}>
       <p style={{ fontSize: "13px", fontWeight: 600, color: C.orange, margin: "0 0 2px" }}>Interesse?</p>
-      <p style={{ fontSize: "12px", color: C.darkBrown, margin: 0, lineHeight: 1.4 }}>Möchtest du Mitglied im amica mea Onlinebereich werden? Sprich einfach Eva an!</p>
+      <p style={{ fontSize: "12px", color: C.darkBrown, margin: 0, lineHeight: 1.4 }}>Möchtest Du Mitglied im amica mea Onlinebereich werden? Sprich einfach Eva an!</p>
       <a href="https://wa.me/491778859559" target="_blank" rel="noopener" style={{ fontSize: "11px", color: C.orange, fontWeight: 600, margin: "6px 0 0", textDecoration: "none", display: "block" }}>💬 Schreib Eva eine WhatsApp</a>
     </div>
   </div>
@@ -852,6 +852,43 @@ const AdminOnline = ({ members, onlineSet, onToggle }) => {
 const VORLAUF_TAGE = 14;
 // Warteliste seit 21.12.2026 abgeschafft (hat sich nicht bewährt). Zum Wiedereinschalten auf true setzen.
 const WARTELISTE_AKTIV = false;
+// Dauerbuchungen (seit 25.12.2026): Tabelle "dauerbuchungen" in Supabase. Beim Öffnen durch einen Admin werden die nächsten
+// 14 Tage nachgetragen: pro Werktag der erste Kurs zu den Wunschzeiten (Reihenfolge zählt), auf Wunsch nur Zirkel.
+// Was einmal eingetragen wurde, steht in "dauerbuchung_erledigt" und wird nach einer Absage nicht erneut gebucht.
+const dauerbuchungenAusfuehren = async (bookingsData, cancelledKeys, membersData) => {
+  try {
+    const regeln = (await dbGet("dauerbuchungen", "&aktiv=eq.true")) || [];
+    if (!regeln.length) return [];
+    const heute = new Date(); heute.setHours(12, 0, 0, 0);
+    const erledigt = new Set(((await dbGet("dauerbuchung_erledigt", "&booking_key=gte." + dateKey(heute))) || []).map(e => e.booking_key + "|" + e.member_id));
+    const vorhanden = new Set((bookingsData || []).map(b => b.booking_key + "|" + b.member_id));
+    const neu = [];
+    for (let i = 0; i <= VORLAUF_TAGE; i++) {
+      const d = new Date(heute); d.setDate(heute.getDate() + i);
+      const tag = DAYS_IDX[d.getDay()];
+      const kurse = (getScheduleForDate(d)[tag] || []).filter(c => c.type !== "express");
+      for (const r of regeln) {
+        if (!(r.tage || "").split(",").includes(tag)) continue;
+        let kurs = null;
+        for (const z of (r.zeiten || "").split(",")) { kurs = kurse.find(c => c.time === z.trim() && (!r.nur_zirkel || c.type === "zirkel")); if (kurs) break; }
+        if (!kurs) continue;
+        const bk = dateKey(d) + "-" + kurs.id;
+        const key = bk + "|" + r.member_id;
+        if (erledigt.has(key) || (cancelledKeys && cancelledKeys.has(bk))) continue;
+        if (new Date(dateKey(d) + "T" + kurs.time + ":00") < new Date()) continue;
+        if (!vorhanden.has(key)) {
+          const ok = await dbInsert("bookings", { booking_key: bk, member_id: r.member_id });
+          if (!ok) continue;
+          neu.push({ booking_key: bk, member_id: r.member_id });
+          logActivity("buchung", `${kurs.name} gebucht (${tag}, ${d.getDate()}.${d.getMonth() + 1}.), Dauerbuchung`, ((membersData || []).find(m => m.id === r.member_id) || {}).name || "", r.member_id);
+        }
+        await dbInsert("dauerbuchung_erledigt", { booking_key: bk, member_id: r.member_id });
+        erledigt.add(key);
+      }
+    }
+    return neu;
+  } catch (e) { return []; }
+};
 const buchbarAbFuer = (dk, time, tage) => new Date(new Date(dk + "T" + time + ":00").getTime() - (tage || VORLAUF_TAGE) * 86400000);
 const sperrTextFuer = (dk, time, tage) => { const ab = buchbarAbFuer(dk, time, tage); return Date.now() < ab.getTime() ? `ab ${ab.getDate()}.${ab.getMonth() + 1}.` : null; };
 const Row = ({ time, label, sub, booked, full, count, max, onTap, isAdmin, onAdminTap, cancelled, subTrainer, color = C.orange, lightColor = C.orangeLight, icon, waitPos = 0, waitCount = 0, onWait, lockText }) => {
@@ -1112,7 +1149,7 @@ const TypePicker = ({ onPick, onCancel }) => {
       <div onClick={(e) => e.stopPropagation()} style={{ background: C.white, borderRadius: "16px 16px 0 0", padding: "16px 14px max(14px, env(safe-area-inset-bottom))", width: "100%", maxWidth: "430px", animation: "fadeIn 0.2s" }}>
         {!chosenType ? (
           <>
-            <h3 style={{ fontSize: "13px", fontWeight: 700, color: C.darkBrown, margin: "0 0 8px", textAlign: "center" }}>Was möchtest du buchen?</h3>
+            <h3 style={{ fontSize: "13px", fontWeight: 700, color: C.darkBrown, margin: "0 0 8px", textAlign: "center" }}>Was möchtest Du buchen?</h3>
             {MASSAGE_TYPES.map((t) => (
               <button key={t} onClick={() => setChosenType(t)} style={{ width: "100%", padding: "10px", marginBottom: "4px", background: C.tealLight, color: C.teal, border: `1px solid ${C.teal}15`, borderRadius: "8px", fontSize: "12px", fontWeight: 600, cursor: "pointer", fontFamily: FONT, textAlign: "left" }}>{t}</button>
             ))}
@@ -1121,7 +1158,7 @@ const TypePicker = ({ onPick, onCancel }) => {
         ) : (
           <>
             <h3 style={{ fontSize: "13px", fontWeight: 700, color: C.darkBrown, margin: "0 0 4px", textAlign: "center" }}>{chosenType}</h3>
-            <p style={{ fontSize: "12px", fontWeight: 600, color: C.darkBrown, margin: "10px 0 6px" }}>Möchtest du mir vorab etwas mitteilen?</p>
+            <p style={{ fontSize: "12px", fontWeight: 600, color: C.darkBrown, margin: "10px 0 6px" }}>Möchtest Du mir vorab etwas mitteilen?</p>
             <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="Optional – z. B. Wünsche, Beschwerden oder für wen der Termin ist" style={{ width: "100%", boxSizing: "border-box", padding: "9px 10px", border: `1px solid ${C.border}`, borderRadius: "8px", fontSize: "12px", fontFamily: FONT, color: C.darkBrown, resize: "none", outline: "none" }} />
             <button onClick={() => onPick(chosenType, note.trim())} style={{ width: "100%", padding: "10px", marginTop: "8px", background: C.teal, color: C.white, border: "none", borderRadius: "8px", fontSize: "12px", fontWeight: 700, cursor: "pointer", fontFamily: FONT }}>Termin buchen</button>
             <button onClick={() => setChosenType(null)} style={{ width: "100%", padding: "7px", marginTop: "3px", background: "none", color: C.textLight, border: "none", fontSize: "11px", cursor: "pointer", fontFamily: FONT }}>Zurück</button>
@@ -1163,28 +1200,28 @@ const DatenschutzContent = () => (
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>2. Welche Daten wir erheben</p>
     <p>Bei der Registrierung und Nutzung dieser App werden folgende Daten erhoben: Name, E-Mail-Adresse, eine selbstgewählte PIN zur Anmeldung sowie Buchungsdaten (gebuchte Kurse, Massagetermine, Open-Gym-Slots).</p>
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>3. Zweck der Datenverarbeitung</p>
-    <p>Die Daten werden ausschließlich verwendet für: die Verwaltung deiner Mitgliedschaft, die Kurs- und Terminbuchung, die Kommunikation zwischen Trainerin und Mitglied sowie die Verwaltung des Online-Mitgliederbereichs. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Vertragserfüllung).</p>
+    <p>Die Daten werden ausschließlich verwendet für: die Verwaltung Deiner Mitgliedschaft, die Kurs- und Terminbuchung, die Kommunikation zwischen Trainerin und Mitglied sowie die Verwaltung des Online-Mitgliederbereichs. Rechtsgrundlage ist Art. 6 Abs. 1 lit. b DSGVO (Vertragserfüllung).</p>
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>4. Datenspeicherung</p>
     <p>Deine Daten werden bei Supabase (Supabase Inc.) gespeichert. Die Server befinden sich in der EU (Frankfurt am Main). Die Daten werden nicht an Dritte weitergegeben und nicht für Werbezwecke genutzt.</p>
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>5. Deine Rechte</p>
-    <p>Du hast das Recht auf Auskunft, Berichtigung, Löschung und Einschränkung der Verarbeitung deiner Daten sowie das Recht auf Datenübertragbarkeit. Wende dich dazu einfach an Eva unter eva@amicamea.de.</p>
+    <p>Du hast das Recht auf Auskunft, Berichtigung, Löschung und Einschränkung der Verarbeitung Deiner Daten sowie das Recht auf Datenübertragbarkeit. Wende Dich dazu einfach an Eva unter eva@amicamea.de.</p>
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>6. Löschung</p>
-    <p>Deine Daten werden gelöscht, sobald du deine Mitgliedschaft beendest. Du kannst jederzeit die Löschung deines Kontos verlangen.</p>
+    <p>Deine Daten werden gelöscht, sobald Du Deine Mitgliedschaft beendest. Du kannst jederzeit die Löschung Deines Kontos verlangen.</p>
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>7. Cookies und Tracking</p>
     <p>Diese App verwendet keine Cookies, kein Tracking und keine Analyse-Tools. Es werden keine Daten an Google, Facebook oder andere Drittanbieter übermittelt.</p>
     <p style={{ fontWeight: 700, marginTop: "10px", marginBottom: "4px" }}>8. Externe Dienste</p>
-    <p>Die App lädt Schriftarten (Poppins, Playfair Display) von Google Fonts. Dabei wird deine IP-Adresse an Google übermittelt. Mehr dazu: <a href="https://policies.google.com/privacy" target="_blank" rel="noopener" style={{ color: C.orange }}>Google Datenschutzerklärung</a>.</p>
+    <p>Die App lädt Schriftarten (Poppins, Playfair Display) von Google Fonts. Dabei wird Deine IP-Adresse an Google übermittelt. Mehr dazu: <a href="https://policies.google.com/privacy" target="_blank" rel="noopener" style={{ color: C.orange }}>Google Datenschutzerklärung</a>.</p>
     <p style={{ marginTop: "10px", color: C.textLight }}>Stand: März 2026</p>
   </div>
 );
-const LegalLinks = ({ style }) => {
+const LegalLinks = ({ style, font, size }) => {
   const [showImprint, setShowImprint] = useState(false);
   const [showPrivacy, setShowPrivacy] = useState(false);
   return (
     <>
       <div style={{ display: "flex", justifyContent: "center", gap: "12px", ...style }}>
-        <button onClick={() => setShowImprint(true)} style={{ background: "none", border: "none", fontSize: "9px", color: C.textLight, cursor: "pointer", fontFamily: FONT, textDecoration: "underline", textUnderlineOffset: "2px" }}>Impressum</button>
-        <button onClick={() => setShowPrivacy(true)} style={{ background: "none", border: "none", fontSize: "9px", color: C.textLight, cursor: "pointer", fontFamily: FONT, textDecoration: "underline", textUnderlineOffset: "2px" }}>Datenschutz</button>
+        <button onClick={() => setShowImprint(true)} style={{ background: "none", border: "none", fontSize: size || "9px", color: C.textLight, cursor: "pointer", fontFamily: font || FONT, textDecoration: "underline", textUnderlineOffset: "2px" }}>Impressum</button>
+        <button onClick={() => setShowPrivacy(true)} style={{ background: "none", border: "none", fontSize: size || "9px", color: C.textLight, cursor: "pointer", fontFamily: font || FONT, textDecoration: "underline", textUnderlineOffset: "2px" }}>Datenschutz</button>
       </div>
       {showImprint && <LegalOverlay title="Impressum" onClose={() => setShowImprint(false)}><ImpressumContent /></LegalOverlay>}
       {showPrivacy && <LegalOverlay title="Datenschutz" onClose={() => setShowPrivacy(false)}><DatenschutzContent /></LegalOverlay>}
@@ -1289,7 +1326,7 @@ function LoginScreen({ onLogin }) {
             <p style={{ fontSize: "14px", color: "#4A383280", margin: 0 }}>Dein 7-Tage-Zugang ist aktiv.</p>
           </div>
           <div style={{ background: C.white, borderRadius: "12px", padding: "18px", border: `1px solid ${C.border}`, marginBottom: "16px" }}>
-            <h3 style={{ fontSize: "15px", fontWeight: 700, color: C.darkBrown, margin: "0 0 12px" }}>So kommt Amica Mea auf dein Handy:</h3>
+            <h3 style={{ fontSize: "15px", fontWeight: 700, color: C.darkBrown, margin: "0 0 12px" }}>So kommt Amica Mea auf Dein Handy:</h3>
             {isIOS ? (
               <div style={{ fontSize: "15px", color: C.text, lineHeight: 1.6 }}>
                 <div style={{ display: "flex", gap: "10px", alignItems: "flex-start", marginBottom: "10px" }}>
@@ -1321,10 +1358,10 @@ function LoginScreen({ onLogin }) {
                 </div>
               </div>
             )}
-            <p style={{ fontSize: "14px", color: C.textMid, margin: "14px 0 0", lineHeight: 1.5 }}>Dann liegt Amica Mea auf deinem Handy — wie eine ganz normale App. 💪</p>
+            <p style={{ fontSize: "14px", color: C.textMid, margin: "14px 0 0", lineHeight: 1.5 }}>Dann liegt Amica Mea auf Deinem Handy — wie eine ganz normale App. 💪</p>
           </div>
           <div style={{ background: C.white, borderRadius: "10px", padding: "14px 16px", marginBottom: "16px", border: `1px solid ${C.border}`, fontSize: "14px", color: C.textMid, lineHeight: 1.5 }}>
-            Klappt was nicht? Schreib mir kurz per WhatsApp — ich helfe dir.<br/>
+            Klappt was nicht? Schreib mir kurz per WhatsApp — ich helfe Dir.<br/>
             <a href="https://wa.me/491778859559" target="_blank" rel="noopener" style={{ color: C.orange, fontWeight: 600, textDecoration: "none" }}>📱 0177 8859559</a>
           </div>
           <button onClick={() => onLogin(userData)} style={{ width: "100%", padding: "18px", background: "#4A3832", color: "#FFFFFF", border: "none", borderRadius: "14px", fontSize: "17px", fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>👏 Hier geht es zur App!</button>
@@ -1338,19 +1375,20 @@ function LoginScreen({ onLogin }) {
         {/* Logo als Siegel, rechts oben leicht ueber den Rand */}
         <div style={{ flex: "0 0 auto", display: "flex", justifyContent: "center", paddingTop: "6vh" }}><img src="logo.webp" alt="amica mea, das Fitnessloft für Frauen" style={{ width: "min(64vw, 270px)", height: "auto", display: "block" }} /></div>
         <div style={{ flex: "1 1 auto", display: "flex", flexDirection: "column", justifyContent: "center", padding: "2vh 9% 0", position: "relative", zIndex: 1 }}>
-          <h2 style={{ fontSize: "clamp(38px, 11.5vw, 54px)", fontWeight: 400, color: "#4A3832", margin: 0, lineHeight: 1.02, fontFamily: FONT_SPEAK, letterSpacing: "-0.5px" }}>Stärke<br />dich selbst.</h2>
-          <p style={{ fontSize: "clamp(15px, 4.2vw, 19px)", color: "#4A3832", opacity: 0.7, margin: "18px 0 0", lineHeight: 1.5, fontWeight: 400, fontFamily: FONT_SPEAK, maxWidth: "none" }}>Du hast wenig Zeit.<br />Magst keine Fitnessstudios.<br />Erkennst aber langsam,<br />dass du mal wieder was tun solltest.</p>
-          <p style={{ fontSize: "clamp(15px, 4.2vw, 19px)", color: "#4A3832", opacity: 0.7, margin: "14px 0 0", lineHeight: 1.5, fontWeight: 400, fontFamily: FONT_SPEAK }}>Teste uns, bevor deine Orthopädin<br />dich zu uns schickt.</p>
+          <h2 style={{ fontSize: "clamp(38px, 11.5vw, 54px)", fontWeight: 400, color: "#4A3832", margin: 0, lineHeight: 1.02, fontFamily: FONT_SPEAK, letterSpacing: "-0.5px" }}>Stärke<br />Dich selbst.</h2>
+          <p style={{ fontSize: "clamp(15px, 4.2vw, 19px)", color: "#4A3832", opacity: 0.7, margin: "18px 0 0", lineHeight: 1.5, fontWeight: 400, fontFamily: FONT_SPEAK, maxWidth: "none" }}>Du hast wenig Zeit.<br />Magst keine Fitnessstudios.<br />Erkennst aber langsam,<br />dass Du mal wieder was tun solltest.</p>
+          <p style={{ fontSize: "clamp(15px, 4.2vw, 19px)", color: "#4A3832", opacity: 0.7, margin: "14px 0 0", lineHeight: 1.5, fontWeight: 400, fontFamily: FONT_SPEAK }}>Teste uns, bevor Deine Orthopädin<br />Dich zu uns schickt.</p>
         </div>
         <div style={{ flex: "0 0 auto", padding: "28px 9% 3vh", display: "flex", flexDirection: "column", gap: "10px", position: "relative", zIndex: 1 }}>
-          <button onClick={() => { setScreen("register"); setError(""); }} style={{ width: "100%", padding: "16px 20px", background: "#DF6F05", color: "#FFFFFF", border: "none", borderRadius: "14px", cursor: "pointer", fontFamily: FONT, textAlign: "left", display: "flex", alignItems: "center", justifyContent: "space-between", boxShadow: "0 6px 18px rgba(223,111,5,0.22)" }}>
+          <p style={{ fontSize: "clamp(13px, 3.6vw, 15px)", color: "#4A3832", opacity: 0.7, margin: "0 0 2px", lineHeight: 1.4, textAlign: "center", fontFamily: FONT_SPEAK }}>In unserer App kannst Du eine Woche lang kostenfrei Kurse buchen, unser Online-Programm genießen und schauen, was es bei uns im Club sonst noch gibt.</p>
+          <button onClick={() => { setScreen("register"); setError(""); }} style={{ width: "100%", padding: "16px 20px", background: "#DF6F05", color: "#FFFFFF", border: "none", borderRadius: "14px", cursor: "pointer", fontFamily: FONT_SPEAK, textAlign: "center", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 6px 18px rgba(223,111,5,0.22)" }}>
             <span>
-              <span style={{ display: "block", fontSize: "clamp(13px, 3.5vw, 15px)", fontWeight: 600 }}>Eine Woche unser Training testen!</span>
-              <span style={{ display: "block", fontSize: "clamp(9px, 2.3vw, 11px)", fontWeight: 400, opacity: 0.85, marginTop: "3px" }}>Deine Probewoche hier starten – ganz ohne Verpflichtung.</span>
+              <span style={{ display: "block", fontSize: "clamp(16px, 4.4vw, 19px)", fontWeight: 600 }}>Eine Woche unser Training testen!</span>
+              <span style={{ display: "block", fontSize: "clamp(12px, 3.3vw, 14px)", fontWeight: 400, opacity: 0.9, marginTop: "4px" }}>Such Dir einen Kurs aus, wir sehen uns im Club!</span>
             </span>
           </button>
-          <button onClick={() => { setScreen("login"); setError(""); }} style={{ width: "100%", padding: "12px 20px", background: "transparent", color: "#4A3832", border: "none", fontSize: "clamp(12px, 3.2vw, 14px)", fontWeight: 500, cursor: "pointer", fontFamily: FONT, textDecoration: "underline", textUnderlineOffset: "3px", opacity: 0.8 }}>Schon dabei? Hier einloggen</button>
-          <LegalLinks style={{ marginTop: "2px" }} />
+          <button onClick={() => { setScreen("login"); setError(""); }} style={{ width: "100%", padding: "12px 20px", background: "transparent", color: "#4A3832", border: "none", fontSize: "clamp(15px, 4vw, 17px)", fontWeight: 400, cursor: "pointer", fontFamily: FONT_SPEAK, textDecoration: "underline", textUnderlineOffset: "3px", opacity: 0.8 }}>Schon dabei? Hier einloggen</button>
+          <LegalLinks style={{ marginTop: "2px" }} font={FONT_SPEAK} size="12px" />
         </div>
       </div>
     );
@@ -1365,7 +1403,7 @@ function LoginScreen({ onLogin }) {
             <div style={{ width: "34px", height: "3px", background: "#DF6F05", borderRadius: "2px", marginBottom: "12px" }} />
             <h2 style={{ fontSize: "clamp(28px, 8vw, 36px)", fontWeight: 400, color: "#4A3832", margin: 0, lineHeight: 1.05, fontFamily: FONT_SPEAK }}>Deine Probewoche.</h2>
             <p style={{ fontSize: "clamp(15px, 4vw, 17px)", color: "#4A3832", opacity: 0.7, margin: "12px 0 0", lineHeight: 1.5, fontFamily: FONT_SPEAK }}>Eine Woche unser Training testen –<br />ganz ohne Verpflichtung.</p>
-            <p style={{ fontSize: "13px", color: "#3B2A26", opacity: 0.55, margin: "12px 0 0", lineHeight: 1.5 }}>Kurz ausfüllen, dann kannst du direkt deinen ersten Kurs buchen.</p>
+            <p style={{ fontSize: "13px", color: "#3B2A26", opacity: 0.55, margin: "12px 0 0", lineHeight: 1.5 }}>Kurz ausfüllen, dann kannst Du direkt Deinen ersten Kurs buchen.</p>
           </div>
           {[{ l: "Vorname *", v: regName, s: setRegName, p: "Dein Vorname", t: "text" },
             { l: "Nachname *", v: regLastName, s: setRegLastName, p: "Dein Nachname", t: "text" },
@@ -1406,7 +1444,7 @@ function LoginScreen({ onLogin }) {
           <img src="logo.webp" alt="amica mea, das Fitnessloft für Frauen" style={{ width: "96px", height: "auto", display: "block", margin: "0 auto 18px" }} />
           <div style={{ width: "34px", height: "3px", background: "#DF6F05", borderRadius: "2px", marginBottom: "12px" }} />
           <h2 style={{ fontSize: "clamp(28px, 8vw, 36px)", fontWeight: 400, color: "#4A3832", margin: 0, lineHeight: 1.05, fontFamily: FONT_SPEAK }}>Willkommen zurück.</h2>
-          <p style={{ fontSize: "13px", color: "#3B2A26", opacity: 0.55, margin: "10px 0 0" }}>Melde dich in deinem Konto an.</p>
+          <p style={{ fontSize: "13px", color: "#3B2A26", opacity: 0.55, margin: "10px 0 0" }}>Melde Dich in Deinem Konto an.</p>
         </div>
         <div style={{ marginBottom: "14px" }}>
           <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: "#3B2A26", opacity: 0.6, marginBottom: "6px" }}>E-Mail</label>
@@ -1565,7 +1603,7 @@ function App() {
             localStorage.setItem("am_nachgerueckt_seen", rows[rows.length - 1].created_at);
             const nach = rows.filter(x => x.action === "nachgerueckt").map(x => x.details.replace(/ nachgerückt$/, ""));
             const abs = rows.filter(x => x.action === "warteliste_absage").map(x => x.details.replace(/ abgesagt$/, ""));
-            const txt = [nach.length ? "Du bist nachgerückt: " + nach.join(", ") + ". Bitte bestätige deinen Platz." : "", abs.length ? "Abgesagt, Warteliste aufgelöst: " + abs.join(", ") : ""].filter(Boolean).join(" · ");
+            const txt = [nach.length ? "Du bist nachgerückt: " + nach.join(", ") + ". Bitte bestätige Deinen Platz." : "", abs.length ? "Abgesagt, Warteliste aufgelöst: " + abs.join(", ") : ""].filter(Boolean).join(" · ");
             setPopup({ text: txt, type: nach.length ? "booked" : "cancel" });
           } }
         } catch(e) {}
@@ -1587,6 +1625,10 @@ function App() {
         setAllMembers(membersData.map(m => ({ id: m.id, name: m.name, email: m.email, isAdmin: m.is_admin, online: m.online, birthday: m.birthday || "", goal: m.goal || "", health: m.health || "", weeklyGoal: m.weekly_goal || null, accountType: m.account_type || "member", trialExpires: m.trial_expires, quelle: m.quelle || null || null, question: m.question || "", fitnessLevel: m.fitness_level || null, avatarUrl: m.avatar_url || null, marketingConsent: m.marketing_consent || false, marketingConsentAt: m.marketing_consent_at || null })));
         const me = membersData.find(m => m.id === user?.id);
         if (me && !editingProfile.current) { setMyBirthday(me.birthday || ""); setMyGoal(me.goal || ""); setMyHealth(me.health || ""); setMyQuestion(me.question || ""); setMyWeeklyGoal(me.weekly_goal || null); setMyFitnessLevel(me.fitness_level || 3); }
+      }
+      if (bookingsData && user?.isAdmin) {
+        const neu = await dauerbuchungenAusfuehren(bookingsData, new Set((cancelledData || []).map(c => c.course_key)), membersData);
+        if (neu.length) bookingsData = [...bookingsData, ...neu];
       }
       if (bookingsData) {
         const bMap = {};
@@ -1805,7 +1847,7 @@ function App() {
     try {
       const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/platz_bestaetigen`, { method: "POST", headers: H, body: JSON.stringify({ t: token }) });
       const res = r.ok ? await r.json() : "";
-      if (res === "ok" || res === "schon_bestaetigt") setPopup({ text: "Danke, dein Platz ist bestätigt!", type: "booked" });
+      if (res === "ok" || res === "schon_bestaetigt") setPopup({ text: "Danke, Dein Platz ist bestätigt!", type: "booked" });
       else if (res === "abgelaufen") setPopup({ text: "Die Frist ist leider abgelaufen, der Platz wurde freigegeben.", type: "cancel" });
       else setPopup({ text: "Das hat nicht geklappt. Bitte nochmal versuchen.", type: "cancel" });
       loadData();
@@ -1855,7 +1897,7 @@ function App() {
       const r = await dbInsert("waitlist", { booking_key: bk, member_id: user.id });
       if (r === null) { setPopup({ text: "Das hat nicht geklappt. Bitte nochmal versuchen.", type: "cancel" }); return; }
       setWaitlist(p => ({ ...p, [bk]: [...cur, user.id] }));
-      setPopup({ text: `Auf der Warteliste, Platz ${cur.length + 1}. Wird ein Platz frei, bist du automatisch gebucht.`, type: "booked" });
+      setPopup({ text: `Auf der Warteliste, Platz ${cur.length + 1}. Wird ein Platz frei, bist Du automatisch gebucht.`, type: "booked" });
       logActivity("warteliste", `${label}${dl}: auf die Warteliste (Platz ${cur.length + 1})`, user.name, user.id);
     }
   };
@@ -1886,7 +1928,7 @@ function App() {
       setPopup(null);
       setTimeout(() => {
         setConfirmDialog({
-          text: `Möchtest du „${label}" wirklich absagen?`,
+          text: `Möchtest Du „${label}" wirklich absagen?`,
           onConfirm: async () => {
             setConfirmDialog(null);
             await dbDelete("bookings", `booking_key=eq.${encodeURIComponent(bk)}&member_id=eq.${encodeURIComponent(user.id)}`);
@@ -1909,7 +1951,7 @@ function App() {
             const existing = (await check.json()).map(e => e.member_id);
             if (!existing.includes(user.id) && existing.length >= max) {
               setBookings((p) => ({ ...p, [bk]: existing }));
-              setPopup({ text: ohneWL ? "Der letzte Platz ist gerade weg." : "Der letzte Platz ist gerade weg. Du kannst dich auf die Warteliste setzen.", type: "cancel" });
+              setPopup({ text: ohneWL ? "Der letzte Platz ist gerade weg." : "Der letzte Platz ist gerade weg. Du kannst Dich auf die Warteliste setzen.", type: "cancel" });
               return;
             }
           }
@@ -2084,7 +2126,7 @@ function App() {
         return (
           <div key={o.bk} style={{ margin: "10px 12px 0", background: C.warmBrown, color: "#fff", borderRadius: "12px", padding: "14px 14px 12px", animation: "fadeIn 0.3s ease" }}>
             <div style={{ fontSize: "16px", fontFamily: FONT_SPEAK, marginBottom: "4px" }}>Du bist nachgerückt!</div>
-            <div style={{ fontSize: "13px", lineHeight: 1.4, marginBottom: "10px" }}>{o.label}. Bitte bestätige deinen Platz bis {bisTxt}, sonst geben wir ihn frei.</div>
+            <div style={{ fontSize: "13px", lineHeight: 1.4, marginBottom: "10px" }}>{o.label}. Bitte bestätige Deinen Platz bis {bisTxt}, sonst geben wir ihn frei.</div>
             <button onClick={() => platzBestaetigen(o.token)} style={{ width: "100%", background: "#fff", color: C.warmBrown, border: "none", borderRadius: "10px", padding: "12px", fontSize: "16px", fontWeight: 600, cursor: "pointer", fontFamily: FONT }}>Ja, ich komme</button>
           </div>
         );
@@ -2107,7 +2149,7 @@ function App() {
         return (
         <div style={{ margin: "6px 10px 0", padding: "10px 12px", background: "linear-gradient(135deg, #FFF5EE, #FFF0E3)", borderRadius: "10px", border: `1.5px solid ${C.orange}40` }}>
           <div style={{ fontSize: "12px", fontWeight: 700, color: C.orange, marginBottom: "4px" }}>🧡 Deine Probewoche ist vorbei!</div>
-          <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.5, marginBottom: "8px" }}>Wie hat es dir gefallen? Wenn du bleiben möchtest, schreib Eva einfach eine kurze Nachricht.</div>
+          <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.5, marginBottom: "8px" }}>Wie hat es Dir gefallen? Wenn Du bleiben möchtest, schreib Eva einfach eine kurze Nachricht.</div>
           <a href="https://wa.me/491778859559" target="_blank" rel="noopener" style={{ display: "block", width: "100%", padding: "10px", background: C.orange, color: C.white, border: "none", borderRadius: "8px", fontSize: "12px", fontWeight: 700, cursor: "pointer", fontFamily: FONT, textDecoration: "none", textAlign: "center" }}>Eva per WhatsApp schreiben 💬</a>
         </div>
         );
@@ -2118,7 +2160,7 @@ function App() {
           <div style={{ background: C.white, borderRadius: "18px", padding: "28px 24px", textAlign: "center", maxWidth: "300px", width: "90%", boxShadow: "0 12px 40px rgba(0,0,0,0.15)", animation: "goalPop 0.4s ease-out" }}>
             <div style={{ fontSize: "36px", marginBottom: "8px" }}>🕐</div>
             <h2 style={{ fontSize: "17px", fontWeight: 700, color: C.darkBrown, margin: "0 0 8px" }}>Deine Testwoche ist vorbei</h2>
-            <p style={{ fontSize: "12px", color: C.textMid, lineHeight: 1.5, margin: "0 0 14px" }}>Du hast Amica Mea 7 Tage lang erlebt. Wenn es dir gefallen hat, melde dich bei Eva — sie freut sich auf dich!</p>
+            <p style={{ fontSize: "12px", color: C.textMid, lineHeight: 1.5, margin: "0 0 14px" }}>Du hast Amica Mea 7 Tage lang erlebt. Wenn es Dir gefallen hat, melde Dich bei Eva — sie freut sich auf Dich!</p>
             <a href="https://wa.me/491778859559" target="_blank" rel="noopener" style={{ display: "block", width: "100%", padding: "12px", background: C.orange, color: C.white, border: "none", borderRadius: "10px", fontSize: "13px", fontWeight: 600, cursor: "pointer", fontFamily: FONT, textDecoration: "none", textAlign: "center", marginBottom: "8px" }}>📱 Eva per WhatsApp schreiben</a>
           </div>
         </div>
@@ -2182,7 +2224,7 @@ function App() {
             <div style={{ margin: "0 0 8px", padding: "10px 12px", background: C.white, borderRadius: "10px", border: `1px solid ${C.border}`, position: "relative" }}>
               <button onClick={() => dismissTrialInfo("kurse")} style={{ position: "absolute", top: "6px", right: "8px", background: "none", border: "none", fontSize: "12px", color: C.textLight, cursor: "pointer" }}>✕</button>
               <div style={{ fontSize: "12px", fontWeight: 600, color: C.darkBrown, marginBottom: "3px" }}>📅 Kurse</div>
-              <p style={{ fontSize: "11px", color: C.textMid, margin: 0, lineHeight: 1.5, paddingRight: "16px" }}>Hier buchst du dein Training im Fitnessloft in Köln-Dellbrück. Such dir einen Kurs aus und tippe drauf.</p>
+              <p style={{ fontSize: "11px", color: C.textMid, margin: 0, lineHeight: 1.5, paddingRight: "16px" }}>Hier buchst Du Dein Training im Fitnessloft in Köln-Dellbrück. Such Dir einen Kurs aus und tippe drauf.</p>
             </div>
           )}
           <div style={{ marginBottom: "6px" }}>
@@ -2235,7 +2277,7 @@ function App() {
             <div style={{ margin: "0 0 8px", padding: "10px 12px", background: C.white, borderRadius: "10px", border: `1px solid ${C.border}`, position: "relative" }}>
               <button onClick={() => dismissTrialInfo("massage")} style={{ position: "absolute", top: "6px", right: "8px", background: "none", border: "none", fontSize: "12px", color: C.textLight, cursor: "pointer" }}>✕</button>
               <div style={{ fontSize: "12px", fontWeight: 600, color: C.darkBrown, marginBottom: "3px" }}>💆 Behandlungen</div>
-              <p style={{ fontSize: "11px", color: C.textMid, margin: 0, lineHeight: 1.5, paddingRight: "16px" }}>Eva bietet Massagen und Kurzbehandlungen an. Das sind kostenpflichtige Einzeltermine — perfekt, wenn du Verspannungen oder Beschwerden hast.</p>
+              <p style={{ fontSize: "11px", color: C.textMid, margin: 0, lineHeight: 1.5, paddingRight: "16px" }}>Eva bietet Massagen und Kurzbehandlungen an. Das sind kostenpflichtige Einzeltermine — perfekt, wenn Du Verspannungen oder Beschwerden hast.</p>
             </div>
           )}
           <div style={{ textAlign: "center", padding: "8px 0 6px" }}>
@@ -2416,7 +2458,7 @@ function App() {
                             <button onClick={async () => {
                               if (ss.booked) {
                                 setConfirmDialog({
-                                  text: "Möchtest du den SOS Termin wirklich stornieren?",
+                                  text: "Möchtest Du den SOS Termin wirklich stornieren?",
                                   onConfirm: async () => {
                                     setConfirmDialog(null);
                                     await dbDelete("bookings", `booking_key=eq.${encodeURIComponent(ss.sosKey)}&member_id=eq.${encodeURIComponent(user.id)}`);
@@ -2469,8 +2511,8 @@ function App() {
             <div style={{ padding: "24px 16px", textAlign: "center" }}>
               <div style={{ fontSize: "36px", marginBottom: "8px" }}>💪</div>
               <h2 style={{ fontSize: "16px", fontWeight: 700, color: C.darkBrown, margin: "0 0 10px" }}>Open Gym</h2>
-              <p style={{ fontSize: "13px", color: C.textMid, lineHeight: 1.6, margin: "0 0 10px", textAlign: "left" }}>Trainiere wann du willst – zwischen 7:00 und 22:00 Uhr hast du unser Studio ganz für dich. Nutze alle Geräte, mach dein eigenes Programm oder starte eines unserer Trainingsvideos auf dem Studio-Fernseher.</p>
-              <p style={{ fontSize: "12px", color: C.textLight, lineHeight: 1.5, margin: "0 0 16px", textAlign: "left" }}>Open Gym ist für dich verfügbar, sobald du regelmäßig bei Amica Mea trainierst. Schreib Eva an, wenn du mehr erfahren möchtest.</p>
+              <p style={{ fontSize: "13px", color: C.textMid, lineHeight: 1.6, margin: "0 0 10px", textAlign: "left" }}>Trainiere wann Du willst – zwischen 7:00 und 22:00 Uhr hast Du unser Studio ganz für Dich. Nutze alle Geräte, mach Dein eigenes Programm oder starte eines unserer Trainingsvideos auf dem Studio-Fernseher.</p>
+              <p style={{ fontSize: "12px", color: C.textLight, lineHeight: 1.5, margin: "0 0 16px", textAlign: "left" }}>Open Gym ist für Dich verfügbar, sobald Du regelmäßig bei Amica Mea trainierst. Schreib Eva an, wenn Du mehr erfahren möchtest.</p>
               <a href="https://wa.me/491778859559" target="_blank" rel="noopener" style={{ display: "block", width: "100%", padding: "12px", background: C.orange, color: C.white, border: "none", borderRadius: "10px", fontSize: "13px", fontWeight: 700, cursor: "pointer", fontFamily: FONT, textDecoration: "none", textAlign: "center" }}>Eva per WhatsApp schreiben 💬</a>
             </div>
           )}
@@ -2478,7 +2520,7 @@ function App() {
           <div style={{ textAlign: "center", padding: "8px 0 6px" }}>
                         <h2 style={{ fontSize: "15px", fontWeight: 700, color: C.darkBrown, margin: "6px 0 2px" }}>Open Gym</h2>
             <p style={{ fontSize: "10px", color: C.textLight, maxWidth: "260px", margin: "0 auto", lineHeight: 1.4 }}>
-              Trainiere individuell im Fitnessloft. Du teilst dir das Studio mit maximal 3 anderen Frauen.
+              Trainiere individuell im Fitnessloft. Du teilst Dir das Studio mit maximal 3 anderen Frauen.
             </p>
           </div>
           <div style={{ background: C.orangeLight, borderRadius: "7px", padding: "6px 10px", margin: "4px 0 10px", fontSize: "10px", color: C.orange, textAlign: "center", fontWeight: 500 }}>
@@ -2567,7 +2609,7 @@ function App() {
           <div style={{ margin: "6px 10px 0", padding: "10px 12px", background: C.white, borderRadius: "10px", border: `1px solid ${C.border}`, position: "relative", animation: "fadeIn 0.2s" }}>
             <button onClick={() => dismissTrialInfo("online")} style={{ position: "absolute", top: "6px", right: "8px", background: "none", border: "none", fontSize: "12px", color: C.textLight, cursor: "pointer" }}>✕</button>
             <div style={{ fontSize: "12px", fontWeight: 600, color: C.darkBrown, marginBottom: "3px" }}>🎬 Online Club</div>
-            <p style={{ fontSize: "11px", color: C.textMid, margin: 0, lineHeight: 1.5, paddingRight: "16px" }}>Workout-Videos für zuhause — zubuchbar für 9 € im Monat, jederzeit abrufbar. Schau rein und trainiere, wann es dir passt. In deiner Schnupperwoche kostenlos freigeschaltet!</p>
+            <p style={{ fontSize: "11px", color: C.textMid, margin: 0, lineHeight: 1.5, paddingRight: "16px" }}>Workout-Videos für zuhause — zubuchbar für 9 € im Monat, jederzeit abrufbar. Schau rein und trainiere, wann es Dir passt. In Deiner Schnupperwoche kostenlos freigeschaltet!</p>
           </div>
         )}
         {isAdmin ? (
@@ -3139,8 +3181,8 @@ function App() {
                 <textarea value={myHealth} onChange={(e) => { editingProfile.current = true; setMyHealth(e.target.value); }} placeholder="z.B. Knie rechts schonen, Schwanger, Bandscheibenvorfall" rows={2} style={{ width: "100%", padding: "7px 10px", borderRadius: "7px", border: `1px solid ${C.border}`, fontSize: "11px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
               </div>
               <div style={{ marginBottom: "4px" }}>
-                <label style={{ display: "block", fontSize: "10px", fontWeight: 600, color: C.textMid, marginBottom: "3px" }}>💬 Möchtest du uns etwas fragen oder mitteilen?</label>
-                <textarea value={myQuestion} onChange={(e) => { editingProfile.current = true; setMyQuestion(e.target.value); }} placeholder="z.B. Fragen zum Training, was dich zu uns führt..." rows={2} style={{ width: "100%", padding: "7px 10px", borderRadius: "7px", border: `1px solid ${C.border}`, fontSize: "11px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
+                <label style={{ display: "block", fontSize: "10px", fontWeight: 600, color: C.textMid, marginBottom: "3px" }}>💬 Möchtest Du uns etwas fragen oder mitteilen?</label>
+                <textarea value={myQuestion} onChange={(e) => { editingProfile.current = true; setMyQuestion(e.target.value); }} placeholder="z.B. Fragen zum Training, was Dich zu uns führt..." rows={2} style={{ width: "100%", padding: "7px 10px", borderRadius: "7px", border: `1px solid ${C.border}`, fontSize: "11px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
               </div>
               <button onClick={async () => {
                 const me = allMembers.find(m => m.id === user.id);
@@ -3159,7 +3201,7 @@ function App() {
                 background: C.orange, color: C.white, border: "none", borderRadius: "8px",
                 fontSize: "12px", fontWeight: 700, cursor: "pointer", fontFamily: FONT,
               }}>💾 Speichern</button>
-              <div style={{ fontSize: "9px", color: C.textLight, fontStyle: "italic", marginTop: "4px" }}>Deine Angaben helfen uns, das Training optimal für dich zu gestalten.</div>
+              <div style={{ fontSize: "9px", color: C.textLight, fontStyle: "italic", marginTop: "4px" }}>Deine Angaben helfen uns, das Training optimal für Dich zu gestalten.</div>
               <div style={{ marginTop: "10px", paddingTop: "8px", borderTop: `1px solid ${C.border}` }}>
                 <label style={{ display: "block", fontSize: "10px", fontWeight: 600, color: C.textMid, marginBottom: "6px" }}>🎯 Mein Wochenziel</label>
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
@@ -3196,7 +3238,7 @@ function App() {
           </div>
           {!isAdmin && !isTrainer && (
             <div style={{ background: C.white, borderRadius: "9px", padding: "10px 12px", border: `1px solid ${C.border}`, marginBottom: "10px" }}>
-              <div style={{ fontSize: "10px", fontWeight: 600, color: C.textMid, marginBottom: "6px" }}>📱 So kommt Amica Mea auf dein Handy</div>
+              <div style={{ fontSize: "10px", fontWeight: 600, color: C.textMid, marginBottom: "6px" }}>📱 So kommt Amica Mea auf Dein Handy</div>
               <div style={{ fontSize: "10px", color: C.text, lineHeight: 1.6 }}>
                 {/iPad|iPhone|iPod/.test(navigator.userAgent) ? (
                   <>1. Tippe unten auf ⬆️ Teilen<br/>2. Wähle „Zum Home-Bildschirm"<br/>3. Tippe „Hinzufügen" — fertig!</>
@@ -3218,12 +3260,12 @@ function App() {
             <div style={{ textAlign: "center", marginBottom: "14px" }}>
               <div style={{ fontSize: "32px", marginBottom: "6px" }}>👋</div>
               <h2 style={{ fontSize: "16px", fontWeight: 700, color: C.darkBrown, margin: "0 0 6px" }}>Willkommen bei Amica Mea!</h2>
-              <p style={{ fontSize: "12px", color: C.textMid, margin: 0, lineHeight: 1.5 }}>Such dir einen Kurs aus und buche ihn direkt hier in der App. Alle unsere Kurse sind betreut – deine Trainerin führt dich in die Geräte ein und begleitet dich durch das Training.</p>
-              <p style={{ fontSize: "11px", color: C.textLight, margin: "6px 0 0", lineHeight: 1.5 }}>Eine Wegbeschreibung zu uns ins Studio findest du auf unserer Homepage amicamea.de.</p>
-              <p style={{ fontSize: "11px", color: C.textLight, margin: "6px 0 0", lineHeight: 1.5 }}>Damit deine Trainerin über deine Wünsche und Einschränkungen Bescheid weiß, sag uns bitte kurz:</p>
+              <p style={{ fontSize: "12px", color: C.textMid, margin: 0, lineHeight: 1.5 }}>Such Dir einen Kurs aus und buche ihn direkt hier in der App. Alle unsere Kurse sind betreut – Deine Trainerin führt Dich in die Geräte ein und begleitet Dich durch das Training.</p>
+              <p style={{ fontSize: "11px", color: C.textLight, margin: "6px 0 0", lineHeight: 1.5 }}>Eine Wegbeschreibung zu uns ins Studio findest Du auf unserer Homepage amicamea.de.</p>
+              <p style={{ fontSize: "11px", color: C.textLight, margin: "6px 0 0", lineHeight: 1.5 }}>Damit Deine Trainerin über Deine Wünsche und Einschränkungen Bescheid weiß, sag uns bitte kurz:</p>
             </div>
             <div style={{ marginBottom: "12px" }}>
-              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "6px" }}>💪 Wie aktiv bist du gerade?</label>
+              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "6px" }}>💪 Wie aktiv bist Du gerade?</label>
               <div style={{ position: "relative", padding: "0 2px" }}>
                 <input type="range" min="1" max="5" value={myFitnessLevel} onChange={(e) => { editingProfile.current = true; setMyFitnessLevel(parseInt(e.target.value)); }} style={{ width: "100%", height: "6px", borderRadius: "3px", appearance: "none", WebkitAppearance: "none", background: `linear-gradient(to right, ${C.orange} 0%, ${C.orange} ${(myFitnessLevel - 1) * 25}%, ${C.pageBg} ${(myFitnessLevel - 1) * 25}%, ${C.pageBg} 100%)`, outline: "none", cursor: "pointer" }} />
                 <style>{`input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 22px; height: 22px; border-radius: 50%; background: ${C.orange}; border: 3px solid white; box-shadow: 0 1px 4px rgba(0,0,0,0.2); cursor: pointer; }`}</style>
@@ -3237,7 +3279,7 @@ function App() {
               </div>
             </div>
             <div style={{ marginBottom: "10px" }}>
-              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "4px" }}>🎯 Was ist dein Trainingsziel?</label>
+              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "4px" }}>🎯 Was ist Dein Trainingsziel?</label>
               <textarea value={myGoal} onChange={(e) => { editingProfile.current = true; setMyGoal(e.target.value); }} placeholder="" rows={2} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
             </div>
             <div style={{ marginBottom: "10px" }}>
@@ -3245,8 +3287,8 @@ function App() {
               <textarea value={myHealth} onChange={(e) => { editingProfile.current = true; setMyHealth(e.target.value); }} placeholder="" rows={2} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
             </div>
             <div style={{ marginBottom: "14px" }}>
-              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "4px" }}>💬 Möchtest du uns noch etwas sagen?</label>
-              <textarea value={myQuestion} onChange={(e) => { editingProfile.current = true; setMyQuestion(e.target.value); }} placeholder="z.B. Fragen zum Training, was dich zu uns führt..." rows={2} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
+              <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "4px" }}>💬 Möchtest Du uns noch etwas sagen?</label>
+              <textarea value={myQuestion} onChange={(e) => { editingProfile.current = true; setMyQuestion(e.target.value); }} placeholder="z.B. Fragen zum Training, was Dich zu uns führt..." rows={2} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical" }} />
             </div>
             <button onClick={async () => {
               await dbUpdate("members", `id=eq.${encodeURIComponent(user.id)}`, { goal: myGoal, health: myHealth, question: myQuestion, fitness_level: myFitnessLevel });
@@ -3268,8 +3310,8 @@ function App() {
           <div style={{ background: C.white, borderRadius: "18px", padding: "24px 20px", width: "100%", maxWidth: "380px", animation: "goalPop 0.4s ease-out", maxHeight: "85vh", overflowY: "auto" }}>
             <div style={{ textAlign: "center", marginBottom: "14px" }}>
               <div style={{ fontSize: "32px", marginBottom: "6px" }}>📸</div>
-              <h2 style={{ fontSize: "16px", fontWeight: 700, color: C.darkBrown, margin: "0 0 6px" }}>Lade dein Foto hoch!</h2>
-              <p style={{ fontSize: "12px", color: C.textMid, margin: 0, lineHeight: 1.5 }}>Unsere Trainerinnen können so eure Namen schneller lernen und euch im Kurs noch besser betreuen.</p>
+              <h2 style={{ fontSize: "16px", fontWeight: 700, color: C.darkBrown, margin: "0 0 6px" }}>Lade Dein Foto hoch!</h2>
+              <p style={{ fontSize: "12px", color: C.textMid, margin: 0, lineHeight: 1.5 }}>Unsere Trainerinnen können so Deinen Namen schneller lernen und Dich im Kurs noch besser betreuen.</p>
             </div>
             {(() => {
               const me = allMembers.find(m => m.id === user.id);
@@ -3305,7 +3347,7 @@ function App() {
                 </div>
               );
             })()}
-            <p style={{ fontSize: "11px", color: C.textLight, margin: "0 0 10px", textAlign: "center" }}>Sind deine Daten noch aktuell?</p>
+            <p style={{ fontSize: "11px", color: C.textLight, margin: "0 0 10px", textAlign: "center" }}>Sind Deine Daten noch aktuell?</p>
             <div style={{ marginBottom: "10px" }}>
               <label style={{ display: "block", fontSize: "11px", fontWeight: 600, color: C.textMid, marginBottom: "4px" }}>🎂 Geburtsdatum</label>
               <input type="date" value={myBirthday} onChange={(e) => { editingProfile.current = true; setMyBirthday(e.target.value); }} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none" }} />
@@ -3337,15 +3379,15 @@ function App() {
         <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", backdropFilter: "blur(6px)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 500, fontFamily: FONT, padding: "16px" }}>
           <div style={{ background: C.white, borderRadius: "18px", padding: "24px 20px", width: "100%", maxWidth: "380px", animation: "goalPop 0.4s ease-out", textAlign: "center" }}>
             <div style={{ fontSize: "40px", marginBottom: "8px" }}>💐</div>
-            <h2 style={{ fontSize: "16px", fontWeight: 700, color: C.darkBrown, margin: "0 0 8px" }}>Wie geht es dir heute?</h2>
-            <p style={{ fontSize: "12px", color: C.textMid, lineHeight: 1.6, margin: "0 0 14px" }}>Wie hast du dein erstes Training vertragen? Wir freuen uns, dass du da warst!</p>
-            <textarea value={myQuestion} onChange={(e) => { editingProfile.current = true; setMyQuestion(e.target.value); }} placeholder="Erzähl mal – wie fühlst du dich?" rows={3} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical", marginBottom: "12px" }} />
+            <h2 style={{ fontSize: "16px", fontWeight: 700, color: C.darkBrown, margin: "0 0 8px" }}>Wie geht es Dir heute?</h2>
+            <p style={{ fontSize: "12px", color: C.textMid, lineHeight: 1.6, margin: "0 0 14px" }}>Wie hast Du Dein erstes Training vertragen? Wir freuen uns, dass Du da warst!</p>
+            <textarea value={myQuestion} onChange={(e) => { editingProfile.current = true; setMyQuestion(e.target.value); }} placeholder="Erzähl mal – wie fühlst Du Dich?" rows={3} style={{ width: "100%", padding: "10px 12px", borderRadius: "10px", border: `1.5px solid ${C.border}`, fontSize: "13px", color: C.darkBrown, fontFamily: FONT, background: C.offWhite, outline: "none", resize: "vertical", marginBottom: "12px" }} />
             <button onClick={async () => {
               await dbUpdate("members", `id=eq.${encodeURIComponent(user.id)}`, { question: myQuestion });
               editingProfile.current = false;
               try { localStorage.setItem("amicamea_first_training_seen_" + user.id, "1"); } catch(e) {}
               setShowFirstTrainingPopup(false);
-              if (myQuestion.trim()) setPopup({ text: "Danke für dein Feedback! 💛", type: "booked" });
+              if (myQuestion.trim()) setPopup({ text: "Danke für Dein Feedback! 💛", type: "booked" });
             }} style={{ width: "100%", padding: "13px", background: C.orange, color: C.white, border: "none", borderRadius: "12px", fontSize: "14px", fontWeight: 700, cursor: "pointer", fontFamily: FONT }}>
               {myQuestion.trim() ? "Absenden 💌" : "Alles gut! 👍"}
             </button>
@@ -3371,12 +3413,12 @@ function App() {
               <button onClick={() => setShowKursinfo(false)} style={{ background: C.pageBg, border: "none", borderRadius: "50%", width: 30, height: 30, fontSize: "14px", cursor: "pointer", color: C.textLight, fontWeight: 700 }}>✕</button>
             </div>
             <div style={{ padding: "12px 16px 24px" }}>
-              {WARTELISTE_AKTIV && <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.5, marginBottom: "12px", padding: "8px 10px", background: "#F5EDE8", borderRadius: "8px" }}>Kurs voll? Tipp auf „Warteliste“. Wird ein Platz frei, bist du automatisch gebucht und siehst es in „Meine Woche“.</div>}
+              {WARTELISTE_AKTIV && <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.5, marginBottom: "12px", padding: "8px 10px", background: "#F5EDE8", borderRadius: "8px" }}>Kurs voll? Tipp auf „Warteliste“. Wird ein Platz frei, bist Du automatisch gebucht und siehst es in „Meine Woche“.</div>}
               <div style={{ fontSize: "11px", fontWeight: 600, color: C.orange, textTransform: "uppercase", letterSpacing: "1.5px", marginBottom: "8px" }}>Zirkeltraining</div>
               {[
                 { emoji: "🚀", name: "Boost it!", desc: "Dein Cardio-Kick. Schwitzen, Energie tanken, Kopf frei kriegen." },
                 { emoji: "🥊", name: "Fight Club", desc: "Volle Power. Auspowern bis der Kopf leer ist." },
-                { emoji: "🌟", name: "Zeit für mich", desc: "Dein Allround-Zirkel. Kraft, Ausdauer, Beweglichkeit — alles drin, alles für dich." },
+                { emoji: "🌟", name: "Zeit für mich", desc: "Dein Allround-Zirkel. Kraft, Ausdauer, Beweglichkeit — alles drin, alles für Dich." },
                 { emoji: "💪", name: "Stärke Dich selbst!", desc: "Kraft aufbauen, Körper formen, sich selbst spüren." },
                 { emoji: "🧱", name: "Richte Dich auf!", desc: "Rücken stärken, Haltung verbessern, schmerzfrei durch den Alltag." },
                 { emoji: "💆", name: "Mach Dich locker!", desc: "Schultern runter, Nacken frei, Verspannungen lösen." },
@@ -3402,7 +3444,7 @@ function App() {
                 <span style={{ fontSize: "20px", minWidth: "28px", textAlign: "center" }}>🎬</span>
                 <div>
                   <div style={{ fontSize: "13px", fontWeight: 700, color: C.darkBrown }}>Studio Session</div>
-                  <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.4, marginTop: "1px" }}>Heute live dabei — morgen im Amica Mea Onlinebereich. Eva trainiert, filmt — und alle die Lust haben, machen einfach mit. 30 Minuten, ohne Geräte, direkt aus dem Loft. Die Kamera läuft — aber du bestimmst wo du stehst.</div>
+                  <div style={{ fontSize: "11px", color: C.textMid, lineHeight: 1.4, marginTop: "1px" }}>Heute live dabei — morgen im Amica Mea Onlinebereich. Eva trainiert, filmt — und alle die Lust haben, machen einfach mit. 30 Minuten, ohne Geräte, direkt aus dem Loft. Die Kamera läuft — aber Du bestimmst wo Du stehst.</div>
                 </div>
               </div>
               <div style={{ fontSize: "11px", fontWeight: 600, color: C.orange, textTransform: "uppercase", letterSpacing: "1.5px", marginTop: "16px", marginBottom: "8px" }}>Training auf der Matte</div>
@@ -3411,7 +3453,7 @@ function App() {
                 { emoji: "🧘‍♀️", name: "Pilates", desc: "Tiefe Muskeln, starke Mitte, bewusste Bewegung." },
                 { emoji: "🕉️", name: "Mindful Yoga", desc: "Atmen, spüren, ankommen." },
                 { emoji: "🌊", name: "Vinyasa Yoga", desc: "Fließende Bewegung, Kraft und Ruhe im Flow." },
-                { emoji: "🏋️‍♀️", name: "Langhanteltraining", desc: "Ganzkörpertraining mit der Langhantel: Beine, Po, Rücken, Brust, Schultern, Arme. 30 Minuten, du bestimmst dein Gewicht." },
+                { emoji: "🏋️‍♀️", name: "Langhanteltraining", desc: "Ganzkörpertraining mit der Langhantel: Beine, Po, Rücken, Brust, Schultern, Arme. 30 Minuten, Du bestimmst Dein Gewicht." },
               ].map((k, i) => (
                 <div key={i} style={{ display: "flex", gap: "10px", alignItems: "flex-start", padding: "8px 0", borderBottom: i < 4 ? `1px solid ${C.borderLight}` : "none" }}>
                   <span style={{ fontSize: "20px", minWidth: "28px", textAlign: "center" }}>{k.emoji}</span>
@@ -3470,7 +3512,7 @@ const UpdateBanner = () => {
   if (!neu) return null;
   return (
     <div style={{ position: "fixed", top: 0, left: 0, right: 0, zIndex: 99999, background: "#DF6F05", color: "#fff", padding: "max(16px, env(safe-area-inset-top)) 16px 16px", boxShadow: "0 4px 18px rgba(0,0,0,0.25)", fontFamily: FONT_SPEAK, textAlign: "center" }}>
-      <div style={{ fontSize: "18px", fontWeight: 400, marginBottom: "12px", lineHeight: 1.3, fontFamily: FONT_SPEAK }}>Es gibt eine neue Version der App! Bitte aktualisiere sie, damit du die Änderungen im Kursplan sehen kannst.</div>
+      <div style={{ fontSize: "18px", fontWeight: 400, marginBottom: "12px", lineHeight: 1.3, fontFamily: FONT_SPEAK }}>Es gibt eine neue Version der App! Bitte aktualisiere sie, damit Du die Änderungen im Kursplan sehen kannst.</div>
       <button onClick={() => window.location.reload()} style={{ width: "100%", maxWidth: "420px", background: "#fff", color: "#DF6F05", border: "none", borderRadius: "12px", padding: "16px 20px", fontSize: "21px", fontWeight: 400, cursor: "pointer", fontFamily: FONT_SPEAK, boxShadow: "0 2px 8px rgba(0,0,0,0.15)" }}>Jetzt aktualisieren</button>
     </div>
   );
